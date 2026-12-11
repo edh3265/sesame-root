@@ -39,7 +39,7 @@ jobs:
       # 5. 编译原生程序 lsprivilege
       #    产物通常位于 src/lsprivilege 或 src/build/ 下
       - name: Build lsprivilege
-        run: make -C src lsprivilege
+        run: make -C src ghostlock
 
       # 6. 赋予 Gradle wrapper 可执行权限
       - name: Make gradlew executable
