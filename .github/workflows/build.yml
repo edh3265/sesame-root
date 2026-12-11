@@ -55,10 +55,10 @@ jobs:
         run: |
           mkdir -p build/native
           # 根据 make 的实际输出位置调整源路径
-          if [ -f src/lsprivilege ]; then
-            cp src/lsprivilege build/native/ghostlock
-          elif [ -f src/build/lsprivilege ]; then
-            cp src/build/lsprivilege build/native/ghostlock
+          if [ -f src/ghostlock ]; then
+            cp src/ghostlock build/native/ghostlock
+          elif [ -f src/build/ghostlock ]; then
+            cp src/build/ghostlock build/native/ghostlock
           else
             echo "⚠️ 未找到 lsprivilege，请检查 make 输出路径"
             exit 1
