@@ -92,14 +92,16 @@ COMPAT_CXX_SRCS := core/compat/carrier_main.cpp \
 COMPAT_OBJS := $(patsubst %.cpp,$(COMPAT_BUILD_DIR)/%.o,$(COMPAT_CXX_SRCS))
 COMPAT_FLAGS := -O2 -flto -Wall -Wextra -Wconversion -Wsign-conversion \
   -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
-  -std=c++23 -fno-rtti -fno-exceptions -Icore
+  -std=c++23 -fno-rtti -fno-exceptions -Icore \
+  -D__BIONIC_NO_PAGE_SIZE_MACRO
 
 # Device offsets are selected at runtime from uname -r.
 TARGET_CONFIG ?= kernel/target.h
 
 COMMON_FLAGS := -O2 -flto -Wall -Wextra -Wconversion -Wsign-conversion \
   -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
-  -Icore -I$(NATIVE_BUILD_DIR) -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\"
+  -Icore -I$(NATIVE_BUILD_DIR) -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" \
+  -D__BIONIC_NO_PAGE_SIZE_MACRO
 CFLAGS := $(COMMON_FLAGS) -std=gnu11
 CXXFLAGS := $(COMMON_FLAGS) -std=c++23 -fno-rtti
 LDFLAGS := -fPIE -pie -pthread -flto -static-libstdc++
@@ -149,14 +151,16 @@ $(TIMER_BIN): $(TIMER_SRC) $(TIMER_HDR) $(HANDOFF_HDR) Makefile
 	@echo "Using timer compiler: $(TIMER_CC)"
 	@mkdir -p $(dir $@)
 	$(TIMER_CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -static \
-	  -Itimer -Icore -I$(NATIVE_BUILD_DIR) -o $@ $(TIMER_SRC) -lz -pthread
+	  -Itimer -Icore -I$(NATIVE_BUILD_DIR) -D__BIONIC_NO_PAGE_SIZE_MACRO \
+	  -o $@ $(TIMER_SRC) -lz -pthread
 
 dfprobe: $(DFPROBE_BIN)
 
 $(DFPROBE_BIN): $(DFPROBE_SRC) Makefile
 	@echo "Using NDK compiler: $(NDK_CC)"
 	@mkdir -p $(dir $@)
-	$(NDK_CC) -O2 -shared -fPIC -Wall -Wextra -Icore $(DFPROBE_SRC) -o $@
+	$(NDK_CC) -O2 -shared -fPIC -Wall -Wextra -Icore -D__BIONIC_NO_PAGE_SIZE_MACRO \
+	  $(DFPROBE_SRC) -o $@
 
 $(GHOSTLOCK_BIN): $(OBJS) Makefile
 	@echo "Using NDK compiler: $(NDK_CC)"
@@ -271,7 +275,8 @@ lint-tidy: $(HANDOFF_HDR)
 	    -std=c++23 -fno-rtti -Icore -I$(NATIVE_BUILD_DIR) \
 	    --target=aarch64-linux-android$(API) \
 	    --sysroot=$(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/sysroot \
-	    -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" || status=1; \
+	    -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" \
+	    -D__BIONIC_NO_PAGE_SIZE_MACRO || status=1; \
 	done; exit $$status
 
 $(HOST_BUILD_DIR)/cpp_link_probe_test: core/tests/cpp_link_probe.cpp core/tests/cpp_link_probe.h core/tests/cpp_link_probe_test.c
