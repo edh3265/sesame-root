@@ -1,4 +1,3 @@
-
 API ?= 35
 
 # Auto-detect NDK
@@ -18,7 +17,7 @@ else
   NDK_CXX := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(API)-clang++
 endif
 
-C_SRCS := core/profile/json.c core/vrko/vrko_tag.c
+C_SRCS :=
 
 CXX_SRCS := \
   core/main.cpp \
@@ -33,18 +32,12 @@ CXX_SRCS := \
   core/route/tcp_zerocopy_route.cpp \
   core/route/select_stack_route.cpp \
   core/route/multicast_waiter_route.cpp \
-  core/route/lock_anchor.cpp \
-  core/route/sigreturn_route.cpp \
-  core/route/compat_bitmap.cpp \
-  core/route/compat_carrier.cpp \
   core/memory/payload_builder.cpp \
   core/session/runtime_config.cpp \
-  core/session/cpu_select.cpp \
-  core/profile/json_profile.cpp \
+  core/profile/binary.cpp \
   core/support/util.cpp \
   core/session/exploit_session.cpp \
   core/session/root_child_frontend.cpp \
-  core/session/dirtyfrag_stage.cpp \
   core/session/backend/cve_2026_43499_backend.cpp \
   core/session/handoff_probe.cpp \
   core/session/victim_process.cpp \
@@ -63,45 +56,12 @@ OBJS := $(C_OBJS) $(CXX_OBJS)
 # Native interface and target headers also trigger a rebuild.
 HDRS := $(wildcard core/*.h core/*.hpp core/*/*.h core/*/*.hpp)
 
-# --- the shared handoff core ------------------------------------------------
-# One real shell script carries the root-manager handoff for both binaries.
-# It is embedded as a C string at build time (never as a printf format, which
-# is where the venus KMI bug lived), and `sh -n` gates it before embedding.
-HANDOFF_SH := core/handoff/handoff.sh
-HANDOFF_HDR := $(NATIVE_BUILD_DIR)/handoff_script.h
-
-$(HANDOFF_HDR): $(HANDOFF_SH) Makefile
-	@mkdir -p $(dir $@)
-	@sh -n $(HANDOFF_SH) || { echo "handoff.sh: syntax error"; exit 1; }
-	@{ printf 'static const char kHandoffScript[] =\n'; \
-	   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/  "/' -e 's/$$/\\n"/' $(HANDOFF_SH); \
-	   printf ';\n'; } > $@
-
-# --- compat carrier helper (AArch32) ---------------------------------------
-# A static armv7 executable shipped as libghostlock32.so beside the arm64
-# payload in the same ABI directory. The 64-bit native execs it; it is never
-# loaded as a library. Static linking removes the 32-bit /system/bin/linker
-# dependency; bionic does not support static PIE, so the result is -no-pie
-# (ET_EXEC). See docs/analysis/compat-select-carrier-plan.md (option B').
-COMPAT_API ?= 31
-COMPAT_TRIPLE ?= armv7a-linux-androideabi$(COMPAT_API)
-COMPAT_CXX ?= $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/$(COMPAT_TRIPLE)-clang++
-COMPAT_BUILD_DIR := $(NATIVE_BUILD_DIR)/compat
-COMPAT_BIN := $(NATIVE_BUILD_DIR)/ghostlock32
-COMPAT_CXX_SRCS := core/compat/carrier_main.cpp \
-  core/compat/carrier_engine.cpp
-COMPAT_OBJS := $(patsubst %.cpp,$(COMPAT_BUILD_DIR)/%.o,$(COMPAT_CXX_SRCS))
-COMPAT_FLAGS := -O2 -flto -Wall -Wextra -Wconversion -Wsign-conversion \
-  -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
-  -std=c++23 -fno-rtti -fno-exceptions -Icore \
-  -D__BIONIC_NO_PAGE_SIZE_MACRO
-
 # Device offsets are selected at runtime from uname -r.
 TARGET_CONFIG ?= kernel/target.h
 
 COMMON_FLAGS := -O2 -flto -Wall -Wextra -Wconversion -Wsign-conversion \
   -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
-  -Icore -I$(NATIVE_BUILD_DIR) -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" \
+  -Icore -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" \
   -D__BIONIC_NO_PAGE_SIZE_MACRO
 CFLAGS := $(COMMON_FLAGS) -std=gnu11
 CXXFLAGS := $(COMMON_FLAGS) -std=c++23 -fno-rtti
@@ -122,46 +82,11 @@ HOST_BUILD_DIR := $(BUILD_ROOT)/host-test
 # Every generated artifact stays under build/ so nothing lands in the repo root.
 GHOSTLOCK_BIN := $(NATIVE_BUILD_DIR)/ghostlock
 
-# --- DirtyFrag viability probe (JNI) ---------------------------------------
-# A small in-process library loaded by DirtyfragProbe; it sends one ESP-in-UDP
-# packet whose payload is spliced from a file page. The transform is created
-# Java-side (IpSecManager). See docs/analysis/dirtyfrag-viability-probe-plan.md.
-DFPROBE_BIN := $(NATIVE_BUILD_DIR)/libdfprobe.so
-DFPROBE_SRC := core/probe/dfprobe.c
-
-# --- timer route tool (CVE-2026-98260) -------------------------------------
-# A standalone static aarch64 executable delivered over Shizuku; it is never
-# loaded as a library. The source is the boundary build recorded in the root
-# repo at external/port/timer-boundary-2026-11-21/. API 24 matches that
-# evidence build; the tool uses raw syscalls and needs no newer surface.
-TIMER_API ?= 24
-TIMER_CC := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(TIMER_API)-clang
-TIMER_SRC := timer/timer.c timer/profile_fields.c core/profile/json.c core/vrko/vrko_tag.c
-TIMER_HDR := timer/profile_fields.h timer/kbuilds.h $(wildcard timer/kbuilds/*.h) core/profile/json.h core/vrko/vrko_tag.h
-TIMER_BIN := $(NATIVE_BUILD_DIR)/timer
-
-.PHONY: all ghostlock dfprobe timer clean product
+.PHONY: all ghostlock clean product
 
 all: ghostlock
 
 ghostlock: $(GHOSTLOCK_BIN)
-
-timer: $(TIMER_BIN)
-
-$(TIMER_BIN): $(TIMER_SRC) $(TIMER_HDR) $(HANDOFF_HDR) Makefile
-	@echo "Using timer compiler: $(TIMER_CC)"
-	@mkdir -p $(dir $@)
-	$(TIMER_CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -static \
-	  -Itimer -Icore -I$(NATIVE_BUILD_DIR) -D__BIONIC_NO_PAGE_SIZE_MACRO \
-	  -o $@ $(TIMER_SRC) -lz -pthread
-
-dfprobe: $(DFPROBE_BIN)
-
-$(DFPROBE_BIN): $(DFPROBE_SRC) Makefile
-	@echo "Using NDK compiler: $(NDK_CC)"
-	@mkdir -p $(dir $@)
-	$(NDK_CC) -O2 -shared -fPIC -Wall -Wextra -Icore -D__BIONIC_NO_PAGE_SIZE_MACRO \
-	  $(DFPROBE_SRC) -o $@
 
 $(GHOSTLOCK_BIN): $(OBJS) Makefile
 	@echo "Using NDK compiler: $(NDK_CC)"
@@ -178,21 +103,6 @@ $(NATIVE_BUILD_DIR)/%.o: %.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(NDK_CXX) $(CXXFLAGS) -c $< -o $@
 
-# The script's own object rebuilds when the embedded core changes.
-$(NATIVE_BUILD_DIR)/core/attack/ops.o: $(HANDOFF_HDR)
-
-.PHONY: compat-helper
-compat-helper: $(COMPAT_BIN)
-
-$(COMPAT_BIN): $(COMPAT_OBJS) Makefile
-	@echo "Using compat compiler: $(COMPAT_CXX)"
-	@mkdir -p $(dir $@)
-	$(COMPAT_CXX) $(COMPAT_OBJS) -static -pthread -flto -o $@
-
-$(COMPAT_BUILD_DIR)/%.o: %.cpp $(HDRS) Makefile
-	@mkdir -p $(dir $@)
-	$(COMPAT_CXX) $(COMPAT_FLAGS) -c $< -o $@
-
 .PHONY: cpp-link-probe-test target-constants-test native-resource-test native-host-tests host-attack-dataflow-test lint-tidy
 cpp-link-probe-test: $(HOST_BUILD_DIR)/cpp_link_probe_test
 	$(HOST_BUILD_DIR)/cpp_link_probe_test
@@ -208,21 +118,14 @@ NATIVE_HOST_TESTS := \
   route_catalog_test component_catalog_test backend_contract_test route_policy_test \
   route_lifecycle_test runtime_time_test \
   kernelsnitch_scan_bounds_test route_controller_test pi_race_test \
-  tcp_zerocopy_route_test select_stack_route_test sigreturn_route_test \
+  tcp_zerocopy_route_test select_stack_route_test \
   target_constants_test native_resource_test \
-  json_test timer_profile_test futex_hash_test scan_grid_test stride_verify_test slab_order_test \
-  number_parse_test runtime_paths_test runtime_config_test handoff_probe_test victim_context_test \
-  victim_spin_test vrko_tag_test \
-  run_state_test address_space_test cpp_link_probe_test compat_bitmap_test dirtyfrag_verdict_test \
-  anchor_align_test cpu_select_test cpu_pin_test
+  profile_binary_test futex_hash_test number_parse_test \
+  runtime_paths_test handoff_probe_test victim_context_test \
+  run_state_test address_space_test cpp_link_probe_test
 
-native-host-tests: $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS)) handoff-script-test
-	@status=0; for test in $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS)); do $$test || status=1; done; exit $$status
-
-# The shared handoff core's attempt loop, ordering, readiness and report,
-# with stub managers (its manager bodies are device-gated).
-handoff-script-test:
-	sh core/handoff/handoff_test.sh
+native-host-tests: $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS))
+	@status=0; for test in $^; do $$test || status=1; done; exit $$status
 
 # Host tests must rebuild whenever any production header changes.
 $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS)): $(HDRS)
@@ -241,12 +144,8 @@ HOST_ATTACK_DATAFLOW_SOURCES := \
   core/tests/host/glue_stub.cpp \
   core/session/backend/cve_2026_43499_backend.cpp \
   core/session/root_child_frontend.cpp \
-  core/session/dirtyfrag_stage.cpp \
   core/session/exploit_session.cpp \
   core/session/runtime_config.cpp \
-  core/session/cpu_select.cpp \
-  core/session/victim_context.cpp \
-  core/vrko/vrko_tag.c \
   core/memory/heap_context.cpp \
   core/memory/address_space.cpp \
   core/race/pi_race.cpp \
@@ -268,12 +167,12 @@ $(HOST_BUILD_DIR)/host_attack_dataflow_test: $(HOST_ATTACK_DATAFLOW_SOURCES) $(H
 # CPP14 selected clang-tidy subset; the check list and its reviewed
 # exclusions live in .clang-tidy. Requires the NDK so the Android and
 # libc++ headers resolve.
-lint-tidy: $(HANDOFF_HDR)
+lint-tidy:
 	@test -n "$(NDK_ROOT)" || { echo "NDK_ROOT is not set"; exit 1; }
 	@status=0; for f in $(CXX_SRCS); do \
 	  $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/clang-tidy "$$f" \
 	    --warnings-as-errors='*' -- \
-	    -std=c++23 -fno-rtti -Icore -I$(NATIVE_BUILD_DIR) \
+	    -std=c++23 -fno-rtti -Icore \
 	    --target=aarch64-linux-android$(API) \
 	    --sysroot=$(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/sysroot \
 	    -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" \
@@ -286,9 +185,9 @@ $(HOST_BUILD_DIR)/cpp_link_probe_test: core/tests/cpp_link_probe.cpp core/tests/
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore -c core/tests/cpp_link_probe.cpp -o $(HOST_BUILD_DIR)/cpp_link_probe.o
 	$(HOST_CXX) $(HOST_BUILD_DIR)/cpp_link_probe_test.o $(HOST_BUILD_DIR)/cpp_link_probe.o -o $@
 
-$(HOST_BUILD_DIR)/target_constants_test: core/tests/target_constants_test.cpp core/kernel/target.h core/kernel/target_constants.hpp core/kernel/constants.hpp core/kernel/offset.h
+$(HOST_BUILD_DIR)/target_constants_test: core/tests/target_constants_test.cpp core/kernel/target.h core/kernel/target_constants.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore -DTARGET_CONFIG_H=\"kernel/target.h\" core/tests/target_constants_test.cpp -o $@
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/target_constants_test.cpp -o $@
 
 $(HOST_BUILD_DIR)/native_resource_test: core/tests/native_resource_test.cpp core/support/native_resource.cpp core/support/native_resource.hpp core/support/native_result.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
@@ -300,31 +199,13 @@ $(HOST_BUILD_DIR)/run_state_test: core/tests/run_state_test.cpp core/support/run
 
 $(HOST_BUILD_DIR)/address_space_test: core/tests/address_space_test.cpp core/memory/address_space.cpp core/memory/address_space.h core/profile/model.h
 	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore -DTARGET_CONFIG_H=\"kernel/target.h\" core/tests/address_space_test.cpp core/memory/address_space.cpp -o $@
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/address_space_test.cpp core/memory/address_space.cpp -o $@
 
 $(HOST_BUILD_DIR)/route_status_test: core/tests/route_status_test.cpp core/route/route_status.h
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
 $(HOST_BUILD_DIR)/runtime_time_test: core/tests/runtime_time_test.cpp core/support/time.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
-
-$(HOST_BUILD_DIR)/runtime_config_test: core/tests/runtime_config_test.cpp core/session/runtime_config.h core/vrko/vrko_tag.c core/vrko/vrko_tag.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c core/vrko/vrko_tag.c -o $(HOST_BUILD_DIR)/runtime_config_test_vrko.o
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/runtime_config_test.cpp $(HOST_BUILD_DIR)/runtime_config_test_vrko.o -o $@
-
-$(HOST_BUILD_DIR)/vrko_tag_test: core/tests/vrko_tag_test.cpp core/vrko/vrko_tag.c core/vrko/vrko_tag.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c core/vrko/vrko_tag.c -o $(HOST_BUILD_DIR)/vrko_tag_test_vrko.o
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/vrko_tag_test.cpp $(HOST_BUILD_DIR)/vrko_tag_test_vrko.o -o $@
-
-$(HOST_BUILD_DIR)/cpu_select_test: core/tests/cpu_select_test.cpp core/session/cpu_select.h core/session/cpu_select.cpp
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/cpu_select_test.cpp core/session/cpu_select.cpp core/support/native_resource.cpp -o $@
-
-$(HOST_BUILD_DIR)/cpu_pin_test: core/tests/cpu_pin_test.cpp core/support/cpu_pin.h core/support/cpu_affinity.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
@@ -356,24 +237,12 @@ $(HOST_BUILD_DIR)/profile_test: core/tests/profile_test.cpp core/profile/model.h
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
-$(HOST_BUILD_DIR)/json_test: core/tests/json_test.cpp core/profile/json_profile.cpp core/profile/json_profile.h core/profile/json.c core/profile/json.h core/profile/model.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c core/profile/json.c -o $(HOST_BUILD_DIR)/json_test_json.o
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/json_test.cpp core/profile/json_profile.cpp $(HOST_BUILD_DIR)/json_test_json.o -o $@
-
-$(HOST_BUILD_DIR)/timer_profile_test: core/tests/timer_profile_test.cpp timer/profile_fields.c timer/profile_fields.h timer/kbuilds.h core/profile/json.c core/profile/json.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c core/profile/json.c -o $(HOST_BUILD_DIR)/timer_test_json.o
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c timer/profile_fields.c -o $(HOST_BUILD_DIR)/timer_test_fields.o
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore -Itimer core/tests/timer_profile_test.cpp $(HOST_BUILD_DIR)/timer_test_fields.o $(HOST_BUILD_DIR)/timer_test_json.o -o $@
+$(HOST_BUILD_DIR)/profile_binary_test: core/tests/profile_binary_test.cpp core/profile/binary.cpp core/profile/binary.h core/profile/model.h
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/profile_binary_test.cpp core/profile/binary.cpp -o $@
 
 $(HOST_BUILD_DIR)/payload_builder_test: core/tests/payload_builder_test.cpp core/memory/payload_builder.cpp core/memory/payload_builder.h
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/payload_builder_test.cpp core/memory/payload_builder.cpp -o $@
-
-$(HOST_BUILD_DIR)/compat_bitmap_test: core/tests/compat_bitmap_test.cpp core/route/compat_bitmap.cpp core/route/compat_bitmap.h core/compat/carrier_protocol.h core/memory/payload_builder.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/compat_bitmap_test.cpp core/route/compat_bitmap.cpp -o $@
 
 $(HOST_BUILD_DIR)/heap_context_test: core/tests/heap_context_test.cpp core/memory/heap_context.cpp core/memory/heap_context.h core/support/native_resource.cpp core/support/native_resource.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
@@ -399,25 +268,9 @@ $(HOST_BUILD_DIR)/select_stack_route_test: core/tests/select_stack_route_test.cp
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/select_stack_route_test.cpp core/route/select_stack_route.cpp core/race/pi_race.cpp core/support/native_resource.cpp -o $@
 
-$(HOST_BUILD_DIR)/sigreturn_route_test: core/tests/sigreturn_route_test.cpp core/route/sigreturn_route.cpp core/route/sigreturn_route.h core/memory/payload_builder.cpp core/race/pi_race.cpp core/support/native_resource.cpp core/support/native_resource.hpp
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/sigreturn_route_test.cpp core/route/sigreturn_route.cpp core/memory/payload_builder.cpp core/race/pi_race.cpp core/support/native_resource.cpp -o $@
-
 $(HOST_BUILD_DIR)/futex_hash_test: core/tests/futex_hash_test.cpp core/kernelsnitch/futex_hash.h
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
-
-$(HOST_BUILD_DIR)/scan_grid_test: core/tests/scan_grid_test.cpp core/kernelsnitch/scan_grid.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
-
-$(HOST_BUILD_DIR)/stride_verify_test: core/tests/stride_verify_test.cpp core/kernelsnitch/stride_verify.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
-
-$(HOST_BUILD_DIR)/slab_order_test: core/tests/slab_order_test.cpp core/kernelsnitch/slab_order.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore -DTARGET_CONFIG_H=\"kernel/target.h\" $< -o $@
 
 $(HOST_BUILD_DIR)/number_parse_test: core/tests/number_parse_test.cpp core/kernelsnitch/number_parse.h
 	@mkdir -p $(HOST_BUILD_DIR)
@@ -435,22 +288,10 @@ $(HOST_BUILD_DIR)/victim_context_test: core/tests/victim_context_test.cpp core/s
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/victim_context_test.cpp core/session/victim_context.cpp core/support/native_resource.cpp -o $@
 
-$(HOST_BUILD_DIR)/victim_spin_test: core/tests/victim_spin_test.cpp core/session/victim_spin.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/victim_spin_test.cpp -o $@
-
-$(HOST_BUILD_DIR)/dirtyfrag_verdict_test: core/tests/dirtyfrag_verdict_test.cpp core/session/dirtyfrag_verdict.hpp
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
-
-$(HOST_BUILD_DIR)/anchor_align_test: core/tests/anchor_align_test.cpp core/route/lock_anchor.h
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
-
 product: ghostlock
 	@echo "=== ghostlock binary ready: $(GHOSTLOCK_BIN) ==="
 	@echo "构建 APK: .\gradlew.bat :app:assembleDebug"
 
 clean:
-	rm -f $(GHOSTLOCK_BIN) ghostlock $(TIMER_BIN)
+	rm -f $(GHOSTLOCK_BIN) ghostlock
 	rm -rf $(BUILD_ROOT)/native $(BUILD_ROOT)/host
